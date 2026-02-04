@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RSK Monitor - Finale Logik</title>
+    <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+    <style>
+        body { font-family: -apple-system, sans-serif; background: #f2f2f7; margin: 0; padding: 10px; display: flex; justify-content: center; }
+        .container { background: white; padding: 15px; border-radius: 15px; width: 100%; max-width: 400px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); text-align: center; }
+        .hidden { display: none; }
+        input, select { width: 100%; padding: 12px; margin: 5px 0; border: 1px solid #ddd; border-radius: 10px; font-size: 15px; box-sizing: border-box; }
+        .btn { background: #007aff; color: white; border: none; padding: 12px; border-radius: 10px; width: 100%; font-weight: bold; cursor: pointer; }
+        
+        /* Die Farben wie besprochen */
+        .row { display: flex; justify-content: space-between; padding: 12px; border-radius: 10px; margin-bottom: 5px; font-weight: bold; border: 1px solid rgba(0,0,0,0.05); transition: 0.3s; }
+        
+        .active { background: #d1f7d1; color: #155724; border-left: 5px solid #28a745; } /* GRÜN: Auf der Seite */
+        .working { background: #e1f5ff; color: #004085; border-left: 5px solid #007aff; } /* BLAU: In gewählter App */
+        .warning { background: #ffdada; color: #a30000; border-left: 5px solid #ff3b30; animation: shake 0.5s; } /* ROT: War weg */
+        
+        @keyframes shake { 0% { transform: translateX(0); } 25% { transform: translateX(5px); } 50% { transform: translateX(-5px); } 100% { transform: translateX(0); } }
+        #qrcode { display: flex; justify-content: center; margin: 15px 0; padding: 10px; background: white; border-radius: 10px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="loginSection">
+        <h2>RSK Monitor</h2>
+        <input type="text" id="schoolInput" placeholder="Schule (z.B. RSK)">
+        <button class="btn" onclick="startApp('teacher')" style="background:#5856d6">Lehrer-Modus</button>
+    </div>
+
+    <div id="studentApp" class="hidden">
+        <h3 id="stSchoolTitle">Schüler-Modus</h3>
+        <input type="text" id="studentName" placeholder="Dein Vorname">
+        <select id="appSelect" onchange="sendHeartbeat('Start')">
+            <option value="Start">-- Wähle deine App --</option>
+            <optgroup label="Lernen">
+                <option value="Anton">Anton</option>
+                <option value="Mebis">Mebis</option>
+                <option value="Schlaukopf">Schlaukopf</option>
+                <option value="Simpleclub">Simpleclub</option>
+            </optgroup>
+            <optgroup label="Tools">
+                <option value="GoodNotes">GoodNotes</option>
+                <option value="Safari">Safari</option>
+                <option value="Koder">Koder</option>
+            </optgroup>
+        </select>
+        <p><small>Status: Aktiv</small></p>
+    </div>
+
+    <div id="teacherApp" class="hidden">
+        <h3>Live-Check</h3>
+        <div id="qrcode"></div>
+        <div id="studentList"></div>
+        <button class="btn" style="background:#8e8e93; margin-top:20px;" onclick="location.reload()">Reset</button>
+    </div>
+</div>
+
+<script>
+    let ntfyUrl = "", students = {};
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('s')) startApp('student', urlParams.get('s'));
+
+    function startApp(role, schoolName) {
+        let school = schoolName || document.getElementById('schoolInput').value.trim().toUpperCase();
+        if (!school) return;
+        ntfyUrl = "https://ntfy.sh/" + school + "_RSK_SYSTEM";
+        document.getElementById('loginSection').className = 'hidden';
+
+        if (role === 'teacher') {
+            document.getElementById('teacherApp').className = '';
+            new QRCode(document.getElementById("qrcode"), { text: window.location.href.split('?')[0] + "?s=" + school, width: 120, height: 120 });
+            startTeacherListener();
+        } else {
+            document.getElementById('studentApp').className = '';
+            setInterval(() => sendHeartbeat('Heartbeat'), 30000);
+            
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') {
+                    sendHeartbeat('ZURÜCK');
+                }
+            });
+        }
+    }
+
+    function sendHeartbeat(info) {
+        let name = document.getElementById('studentName').value.trim();
+        let app = document.getElementById('appSelect').value;
+        if (name && app !== "Start") {
+            fetch(ntfyUrl, { method: 'POST', body: JSON.stringify({ n: name, a: app, i: info }) });
+        }
+    }
+
+    function startTeacherListener() {
+        const es = new EventSource(ntfyUrl + "/sse");
+        es.onmessage = (e) => {
+            try {
+                const msg = JSON.parse(JSON.parse(e.data).message);
+                students[msg.n] = { app: msg.a, lastSeen: Date.now(), info: msg.i };
+                updateTeacherUI();
+            } catch (err) {}
+        };
+        setInterval(updateTeacherUI, 5000);
+    }
+
+    function updateTeacherUI() {
+        const listDiv = document.getElementById('studentList');
+        listDiv.innerHTML = "";
+        const now = Date.now();
+        Object.keys(students).sort().forEach(name => {
+            const s = students[name];
+            const diff = now - s.lastSeen;
+            
+            let statusClass = "active";
+            let statusText = "Online";
+
+            if (diff > 60000 || s.info === 'ZURÜCK') {
+                // Wenn länger als 1 Min weg oder gerade zurückgekommen
+                statusClass = "warning";
+                statusText = "war kurz weg";
+            } else if (diff > 35000) {
+                // Normaler Arbeitsmodus in der App
+                statusClass = "working";
+                statusText = "In App aktiv";
+            }
+
+            const row = document.createElement('div');
+            row.className = "row " + statusClass;
+            row.innerHTML = `<span>${name}<br><small>${statusText}</small></span><span>${s.app}</span>`;
+            listDiv.appendChild(row);
+        });
+    }
+</script>
+</body>
+</html>
